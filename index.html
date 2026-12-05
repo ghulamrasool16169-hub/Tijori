@@ -1,0 +1,359 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Tijori - Private Vault</title>
+<meta name="description" content="Tijori: apni personal information password se lock karke apne hi device par rakho.">
+<style>
+:root{
+  --bg:#f3f5f4; --surface:#ffffff; --fg:#14201d; --muted:#5d6b67; --line:#d9e0dd;
+  --accent:#0f6b5c; --accent-fg:#ffffff; --danger:#b3261e; --chip:#e4efec;
+  --font:system-ui,-apple-system,"Segoe UI",Roboto,"Noto Sans","Noto Sans Devanagari",sans-serif;
+  --mono:ui-monospace,SFMono-Regular,Menlo,Consolas,monospace;
+}
+@media (prefers-color-scheme:dark){:root{
+  --bg:#0f1514; --surface:#18211f; --fg:#e8efec; --muted:#9bacA6; --line:#2a3733;
+  --accent:#4fc4ab; --accent-fg:#0b1a16; --danger:#ff8a80; --chip:#22332f; color-scheme:dark}}
+*{box-sizing:border-box}
+html,body{margin:0}
+body{background:var(--bg);color:var(--fg);font:16px/1.5 var(--font);
+  padding-block:24px;padding-left:max(16px,env(safe-area-inset-left,0px));padding-right:max(16px,env(safe-area-inset-right,0px));min-height:100vh}
+main{max-width:880px;margin:0 auto}
+h1,h2,h3{line-height:1.2;margin:0;text-wrap:balance}
+button,input,select,textarea{font:inherit;color:inherit}
+input,select,textarea{width:100%;background:var(--surface);border:1px solid var(--line);border-radius:8px;padding:10px 12px;min-width:0}
+textarea{resize:vertical;min-height:80px}
+label{display:block;font-size:13px;color:var(--muted);margin-bottom:4px}
+:focus-visible{outline:2px solid var(--accent);outline-offset:2px}
+.btn{border:1px solid var(--line);background:var(--surface);border-radius:8px;padding:9px 14px;cursor:pointer;font-weight:600}
+.btn:hover{border-color:var(--accent)}
+.btn.primary{background:var(--accent);color:var(--accent-fg);border-color:var(--accent)}
+.btn.danger{color:var(--danger)}
+.btn.small{padding:5px 10px;font-size:13px}
+.card{background:var(--surface);border:1px solid var(--line);border-radius:12px;padding:20px}
+.row{display:flex;gap:10px;flex-wrap:wrap;align-items:center}
+.row>*{min-width:0}
+.grow{flex:1 1 200px}
+.muted{color:var(--muted);font-size:14px}
+.err{color:var(--danger);font-size:14px;min-height:20px;margin:6px 0 0}
+.brand{display:flex;align-items:center;gap:10px;font-weight:700;font-size:20px}
+.brand svg{width:28px;height:28px}
+.lock{max-width:440px;margin:8vh auto 0;display:grid;gap:14px}
+.lock h1{font-size:26px}
+header.top{display:flex;justify-content:space-between;align-items:center;gap:12px;margin-bottom:18px;flex-wrap:wrap}
+.tools{display:flex;gap:10px;flex-wrap:wrap;margin-bottom:16px}
+.tools input{flex:2 1 200px}
+.tools select{flex:1 1 140px}
+.list{display:grid;grid-template-columns:repeat(auto-fill,minmax(min(100%,380px),1fr));gap:12px}
+.item{display:grid;gap:10px;align-content:start}
+.item h3{font-size:17px;overflow-wrap:anywhere}
+.chip{display:inline-block;background:var(--chip);border-radius:99px;padding:2px 10px;font-size:12px;font-weight:600}
+.field{display:flex;gap:8px;align-items:center;justify-content:space-between;border-top:1px solid var(--line);padding-top:8px}
+.field .v{font-family:var(--mono);font-size:14px;overflow-wrap:anywhere;min-width:0;flex:1}
+.field .k{font-size:12px;color:var(--muted);width:72px;flex:none}
+.notes{white-space:pre-wrap;font-size:14px;overflow-wrap:anywhere;border-top:1px solid var(--line);padding-top:8px}
+.empty{text-align:center;padding:40px 16px}
+.form{display:grid;gap:12px;margin-bottom:18px}
+.two{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,220px),1fr));gap:12px}
+.toast{position:fixed;left:50%;transform:translateX(-50%);bottom:calc(20px + env(safe-area-inset-bottom,0px));background:var(--fg);color:var(--bg);padding:8px 16px;border-radius:99px;font-size:14px;z-index:5}
+footer{margin-top:28px;font-size:13px;color:var(--muted)}
+.meter{height:6px;border-radius:4px;background:var(--line);overflow:hidden}
+.meter i{display:block;height:100%;width:0;background:var(--danger);transition:width .2s,background .2s}
+@media (prefers-reduced-motion:reduce){*{transition:none!important}}
+</style>
+</head>
+<body>
+<main id="app"></main>
+<script>
+"use strict";
+const STORE = "tijori_vault_v1";
+const ITER = 600000;
+const IDLE_MS = 2 * 60 * 1000;
+const CATS = ["Login", "Bank / Card", "ID / Documents", "Wi-Fi", "Notes", "Other"];
+const enc = new TextEncoder(), dec = new TextDecoder();
+
+let key = null, salt = null, items = [], editing = null, query = "", catFilter = "", idleTimer = null, fails = 0;
+
+/* ---------- helpers ---------- */
+const b64 = u8 => { let s = ""; u8.forEach(b => s += String.fromCharCode(b)); return btoa(s); };
+const unb64 = s => Uint8Array.from(atob(s), c => c.charCodeAt(0));
+function h(tag, attrs, ...kids) {
+  const el = document.createElement(tag);
+  for (const [k, v] of Object.entries(attrs || {})) {
+    if (k === "class") el.className = v;
+    else if (k.startsWith("on")) el.addEventListener(k.slice(2), v);
+    else if (v === true) el.setAttribute(k, "");
+    else if (v !== false && v != null) el.setAttribute(k, v);
+  }
+  kids.flat().forEach(c => c != null && el.append(c.nodeType ? c : document.createTextNode(c)));
+  return el;
+}
+const app = document.getElementById("app");
+function mount(...nodes) { app.replaceChildren(...nodes); }
+function toast(msg) {
+  document.querySelectorAll(".toast").forEach(t => t.remove());
+  const t = h("div", { class: "toast", role: "status" }, msg);
+  document.body.append(t); setTimeout(() => t.remove(), 2200);
+}
+const sleep = ms => new Promise(r => setTimeout(r, ms));
+const hasVault = () => { try { return !!localStorage.getItem(STORE); } catch { return false; } };
+
+/* ---------- crypto ---------- */
+async function deriveKey(pw, saltBytes, iter) {
+  const base = await crypto.subtle.importKey("raw", enc.encode(pw), "PBKDF2", false, ["deriveKey"]);
+  return crypto.subtle.deriveKey({ name: "PBKDF2", salt: saltBytes, iterations: iter, hash: "SHA-256" },
+    base, { name: "AES-GCM", length: 256 }, false, ["encrypt", "decrypt"]);
+}
+async function save() {
+  const iv = crypto.getRandomValues(new Uint8Array(12));
+  const ct = await crypto.subtle.encrypt({ name: "AES-GCM", iv }, key, enc.encode(JSON.stringify(items)));
+  localStorage.setItem(STORE, JSON.stringify({ v: 1, iter: ITER, salt: b64(salt), iv: b64(iv), ct: b64(new Uint8Array(ct)) }));
+}
+async function createVault(pw) {
+  salt = crypto.getRandomValues(new Uint8Array(16));
+  key = await deriveKey(pw, salt, ITER);
+  items = [];
+  await save();
+}
+async function unlockVault(pw) {
+  const d = JSON.parse(localStorage.getItem(STORE));
+  const s = unb64(d.salt);
+  const k = await deriveKey(pw, s, d.iter || ITER);
+  const pt = await crypto.subtle.decrypt({ name: "AES-GCM", iv: unb64(d.iv) }, k, unb64(d.ct));
+  items = JSON.parse(dec.decode(pt)); key = k; salt = s;
+}
+function lockNow(msg) {
+  key = null; salt = null; items = []; editing = null; query = ""; catFilter = "";
+  clearTimeout(idleTimer);
+  renderLock(msg);
+}
+function bumpIdle() {
+  if (!key) return;
+  clearTimeout(idleTimer);
+  idleTimer = setTimeout(() => lockNow("Inactive rehne par vault auto-lock ho gaya."), IDLE_MS);
+}
+["pointerdown", "keydown", "scroll", "touchstart"].forEach(e => addEventListener(e, bumpIdle, { passive: true }));
+document.addEventListener("visibilitychange", () => {
+  if (document.hidden && key) idleTimer = setTimeout(() => lockNow("Tab chhodne par vault lock ho gaya."), 30000);
+  else bumpIdle();
+});
+
+/* ---------- password strength / generator ---------- */
+function strength(pw) {
+  let pool = 0;
+  if (/[a-z]/.test(pw)) pool += 26; if (/[A-Z]/.test(pw)) pool += 26;
+  if (/\d/.test(pw)) pool += 10; if (/[^A-Za-z0-9]/.test(pw)) pool += 32;
+  return pw.length * Math.log2(pool || 1);
+}
+function generate(len) {
+  const set = "abcdefghijkmnopqrstuvwxyzABCDEFGHJKLMNPQRSTUVWXYZ23456789!@#$%^&*-_=+?";
+  const out = []; const lim = Math.floor(256 / set.length) * set.length;
+  while (out.length < len) {
+    const b = crypto.getRandomValues(new Uint8Array(len * 2));
+    for (const x of b) if (x < lim && out.length < len) out.push(set[x % set.length]);
+  }
+  return out.join("");
+}
+let clipTimer = null;
+async function copy(text, label) {
+  try {
+    await navigator.clipboard.writeText(text);
+    toast((label || "Copied") + " - 20 sec mein clipboard saaf ho jayega");
+    clearTimeout(clipTimer);
+    clipTimer = setTimeout(() => navigator.clipboard.writeText("").catch(() => {}), 20000);
+  } catch { toast("Copy nahi hua. Text ko select karke copy karein."); }
+}
+
+/* ---------- screens ---------- */
+const logo = () => {
+  const s = document.createElementNS("http://www.w3.org/2000/svg", "svg");
+  s.setAttribute("viewBox", "0 0 24 24"); s.setAttribute("fill", "none"); s.setAttribute("stroke", "currentColor");
+  s.setAttribute("stroke-width", "2"); s.setAttribute("stroke-linecap", "round"); s.setAttribute("stroke-linejoin", "round");
+  s.innerHTML = '<rect x="4" y="10" width="16" height="11" rx="2"/><path d="M8 10V7a4 4 0 0 1 8 0v3"/><circle cx="12" cy="15.5" r="1.3"/>';
+  s.setAttribute("aria-hidden", "true"); return s;
+};
+
+function renderLock(msg) {
+  if (!hasVault()) return renderCreate();
+  const pw = h("input", { type: "password", id: "pw", autocomplete: "current-password", placeholder: "Master password", autofocus: true });
+  const err = h("p", { class: "err", role: "alert" }, msg || "");
+  const go = h("button", { class: "btn primary", type: "submit" }, "Unlock");
+  const form = h("form", { class: "card lock", onsubmit: async e => {
+    e.preventDefault(); go.disabled = true; err.textContent = "";
+    try { await unlockVault(pw.value); fails = 0; renderVault(); bumpIdle(); }
+    catch { fails++; await sleep(Math.min(fails * 800, 6000)); err.textContent = "Password galat hai."; go.disabled = false; pw.select(); }
+  } },
+    h("div", { class: "brand" }, logo(), "Tijori"),
+    h("h1", {}, "Vault locked hai"),
+    h("div", {}, h("label", { for: "pw" }, "Master password"), pw, err),
+    go,
+    h("p", { class: "muted" }, "Aapka data is device ke browser mein encrypted rakha hai."),
+    importBox(),
+    resetBox());
+  mount(form); pw.focus();
+}
+
+function renderCreate() {
+  const pw = h("input", { type: "password", id: "pw1", autocomplete: "new-password", placeholder: "Kam se kam 10 characters" });
+  const pw2 = h("input", { type: "password", id: "pw2", autocomplete: "new-password", placeholder: "Dobara likhein" });
+  const meter = h("div", { class: "meter" }, h("i"));
+  const err = h("p", { class: "err", role: "alert" });
+  const ack = h("input", { type: "checkbox", id: "ack", style: "width:auto;margin-top:4px" });
+  pw.addEventListener("input", () => {
+    const bits = strength(pw.value), i = meter.firstChild;
+    i.style.width = Math.min(100, bits / 80 * 100) + "%";
+    i.style.background = bits < 45 ? "var(--danger)" : bits < 60 ? "#d99a00" : "var(--accent)";
+  });
+  const form = h("form", { class: "card lock", onsubmit: async e => {
+    e.preventDefault(); err.textContent = "";
+    if (pw.value.length < 10) return err.textContent = "Password kam se kam 10 characters ka rakhein.";
+    if (pw.value !== pw2.value) return err.textContent = "Dono passwords match nahi karte.";
+    if (!ack.checked) return err.textContent = "Please upar wala box tick karein.";
+    try { await createVault(pw.value); renderVault(); bumpIdle(); }
+    catch { err.textContent = "Vault nahi ban paya. Browser ki storage ya private mode check karein."; }
+  } },
+    h("div", { class: "brand" }, logo(), "Tijori"),
+    h("h1", {}, "Apna private vault banayein"),
+    h("p", { class: "muted" }, "Passwords, ID details, bank notes sab ek master password se lock honge. Sab kuch sirf aapke device par rehta hai, kisi server par nahi jata."),
+    h("div", {}, h("label", { for: "pw1" }, "Master password"), pw, meter),
+    h("div", {}, h("label", { for: "pw2" }, "Password confirm karein"), pw2),
+    h("label", { for: "ack", style: "display:flex;gap:10px;color:var(--fg);font-size:14px" }, ack,
+      "Mujhe pata hai ki master password bhoolne par data wapas nahi aa sakta."),
+    err,
+    h("button", { class: "btn primary", type: "submit" }, "Vault banayein"),
+    importBox());
+  mount(form); pw.focus();
+}
+
+function importBox() {
+  const inp = h("input", { type: "file", accept: ".json,application/json", hidden: true, onchange: async e => {
+    const f = e.target.files[0]; if (!f) return;
+    try {
+      const d = JSON.parse(await f.text());
+      if (!d || d.v !== 1 || !d.salt || !d.iv || !d.ct) throw 0;
+      localStorage.setItem(STORE, JSON.stringify(d));
+      toast("Backup load ho gaya. Us backup ka master password daalein.");
+      renderLock();
+    } catch { toast("Ye valid Tijori backup file nahi hai."); }
+  } });
+  return h("details", {}, h("summary", { class: "muted", style: "cursor:pointer" }, "Backup se restore karein"),
+    h("p", { class: "muted" }, "Dhyan: ye is device ka maujooda vault replace kar dega."),
+    h("button", { type: "button", class: "btn small", onclick: () => inp.click() }, "Backup file chunein"), inp);
+}
+
+function resetBox() {
+  let armed = false;
+  const b = h("button", { type: "button", class: "btn small danger", onclick: () => {
+    if (!armed) { armed = true; b.textContent = "Pakka? Sab data hamesha ke liye delete hoga. Dobara dabayein."; return; }
+    try { localStorage.removeItem(STORE); } catch {}
+    renderCreate();
+  } }, "Vault reset karein (password bhool gaye?)");
+  return h("div", {}, b);
+}
+
+/* ---------- vault view ---------- */
+function renderVault() {
+  const list = h("div", { class: "list" });
+  const search = h("input", { type: "search", placeholder: "Search karein...", "aria-label": "Search", value: query, oninput: e => { query = e.target.value; drawList(); } });
+  const sel = h("select", { "aria-label": "Category", onchange: e => { catFilter = e.target.value; drawList(); } },
+    h("option", { value: "" }, "Sab categories"), CATS.map(c => h("option", { value: c, selected: c === catFilter }, c)));
+  const formHost = h("div");
+
+  function drawForm() { formHost.replaceChildren(editing ? itemForm() : ""); }
+  function drawList() {
+    const q = query.trim().toLowerCase();
+    const shown = items.filter(i => (!catFilter || i.cat === catFilter) &&
+      (!q || [i.title, i.user, i.notes, i.cat].some(x => (x || "").toLowerCase().includes(q))))
+      .sort((a, b) => a.title.localeCompare(b.title));
+    list.replaceChildren(...(shown.length ? shown.map(itemCard) :
+      [h("div", { class: "card empty", style: "grid-column:1/-1" },
+        h("h3", {}, items.length ? "Kuch nahi mila" : "Vault abhi khali hai"),
+        h("p", { class: "muted" }, items.length ? "Search ya category badal kar dekhein." : "Pehli entry jodein: koi password, ID number ya zaroori note."))]));
+  }
+  function itemForm() {
+    const e = editing, isNew = !e.id;
+    const f = {
+      title: h("input", { id: "f-title", value: e.title || "", required: true, maxlength: 80 }),
+      cat: h("select", { id: "f-cat" }, CATS.map(c => h("option", { value: c, selected: c === (e.cat || "Login") }, c))),
+      user: h("input", { id: "f-user", value: e.user || "", autocomplete: "off", maxlength: 200 }),
+      secret: h("input", { id: "f-secret", value: e.secret || "", autocomplete: "off", spellcheck: false, maxlength: 500 }),
+      notes: h("textarea", { id: "f-notes", maxlength: 4000 }, e.notes || "")
+    };
+    const len = h("input", { type: "range", min: 12, max: 32, value: 18, "aria-label": "Password length", style: "padding:0;width:140px" });
+    return h("form", { class: "card form", onsubmit: async ev => {
+      ev.preventDefault();
+      const rec = { id: e.id || crypto.randomUUID(), title: f.title.value.trim(), cat: f.cat.value,
+        user: f.user.value.trim(), secret: f.secret.value, notes: f.notes.value, updated: Date.now() };
+      if (!rec.title) return;
+      items = isNew ? [...items, rec] : items.map(i => i.id === rec.id ? rec : i);
+      try { await save(); editing = null; drawForm(); drawList(); toast("Save ho gaya"); }
+      catch { toast("Save nahi hua. Browser storage check karein."); }
+    } },
+      h("h2", { style: "font-size:18px" }, isNew ? "Nayi entry" : "Entry edit karein"),
+      h("div", { class: "two" },
+        h("div", {}, h("label", { for: "f-title" }, "Title"), f.title),
+        h("div", {}, h("label", { for: "f-cat" }, "Category"), f.cat)),
+      h("div", { class: "two" },
+        h("div", {}, h("label", { for: "f-user" }, "Username / ID / Account"), f.user),
+        h("div", {}, h("label", { for: "f-secret" }, "Password / PIN / Number"), f.secret)),
+      h("div", { class: "row" },
+        h("button", { type: "button", class: "btn small", onclick: () => { f.secret.value = generate(+len.value); } }, "Strong password banayein"),
+        len, h("span", { class: "muted" }, "Length slider")),
+      h("div", {}, h("label", { for: "f-notes" }, "Notes"), f.notes),
+      h("div", { class: "row" },
+        h("button", { class: "btn primary", type: "submit" }, "Save"),
+        h("button", { class: "btn", type: "button", onclick: () => { editing = null; drawForm(); } }, "Cancel")));
+  }
+  function itemCard(i) {
+    let shown = false;
+    const sec = h("span", { class: "v" }, "••••••••••");
+    const eye = h("button", { class: "btn small", type: "button", "aria-label": "Show or hide", onclick: () => {
+      shown = !shown; sec.textContent = shown ? i.secret : "••••••••••"; eye.textContent = shown ? "Hide" : "Show";
+    } }, "Show");
+    let armed = false;
+    const del = h("button", { class: "btn small danger", type: "button", onclick: async () => {
+      if (!armed) { armed = true; del.textContent = "Pakka delete?"; setTimeout(() => { armed = false; del.textContent = "Delete"; }, 3000); return; }
+      items = items.filter(x => x.id !== i.id); await save(); drawList(); toast("Delete ho gaya");
+    } }, "Delete");
+    return h("article", { class: "card item" },
+      h("div", { class: "row", style: "justify-content:space-between" }, h("h3", {}, i.title), h("span", { class: "chip" }, i.cat)),
+      i.user ? h("div", { class: "field" }, h("span", { class: "k" }, "ID"), h("span", { class: "v" }, i.user),
+        h("button", { class: "btn small", type: "button", onclick: () => copy(i.user, "ID copy hua") }, "Copy")) : null,
+      i.secret ? h("div", { class: "field" }, h("span", { class: "k" }, "Secret"), sec, eye,
+        h("button", { class: "btn small", type: "button", onclick: () => copy(i.secret, "Secret copy hua") }, "Copy")) : null,
+      i.notes ? h("div", { class: "notes" }, i.notes) : null,
+      h("div", { class: "row" },
+        h("button", { class: "btn small", type: "button", onclick: () => { editing = { ...i }; drawForm(); formHost.scrollIntoView({ behavior: "smooth", block: "start" }); } }, "Edit"), del));
+  }
+
+  mount(
+    h("header", { class: "top" },
+      h("div", { class: "brand" }, logo(), "Tijori"),
+      h("div", { class: "row" },
+        h("button", { class: "btn", type: "button", onclick: exportBackup }, "Backup download"),
+        h("button", { class: "btn primary", type: "button", onclick: () => lockNow() }, "Lock"))),
+    h("div", { class: "tools" }, search, sel,
+      h("button", { class: "btn primary", type: "button", onclick: () => { editing = {}; drawForm(); formHost.scrollIntoView({ behavior: "smooth" }); } }, "+ Nayi entry")),
+    formHost, list,
+    h("footer", {}, "Data AES-256 se encrypt hota hai aur sirf is browser mein save hota hai. Device badalne ke liye 'Backup download' karein. Vault 2 minute inactive rehne par khud lock ho jata hai."));
+  drawForm(); drawList();
+}
+
+function exportBackup() {
+  try {
+    const blob = new Blob([localStorage.getItem(STORE)], { type: "application/json" });
+    const a = h("a", { href: URL.createObjectURL(blob), download: "tijori-backup-" + new Date().toISOString().slice(0, 10) + ".json" });
+    document.body.append(a); a.click(); a.remove();
+    toast("Backup download ho gaya. Ye bhi encrypted hai.");
+  } catch { toast("Backup nahi ban paya."); }
+}
+
+/* ---------- start ---------- */
+if (!window.crypto || !crypto.subtle) {
+  mount(h("div", { class: "card lock" }, h("h1", {}, "Secure connection chahiye"),
+    h("p", {}, "Ye app sirf HTTPS (https://) par ya file se kholne par chalta hai. Kisi aur http:// address par encryption available nahi hota.")));
+} else renderLock();
+</script>
+</body>
+</html>
